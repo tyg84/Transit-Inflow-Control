@@ -72,7 +72,7 @@ def save_all_logs_with_iteration(all_logs, iteration, case_name):
     left_behind_log_df = pd.DataFrame(all_logs['left_behind_log'])
     left_behind_log_df.to_csv(f'output/{case_name}/left_behind_log_iteration_{iteration}.csv', index=False)
 
-def update_control_dict(to_remove_pax_by_upstream_station, platforms_to_keep_board_numbers, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap, protect_capacity=True):
+def update_control_dict(to_remove_pax_by_upstream_station, platforms_to_keep_board_numbers, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap, protect_capacity=True, count_only=False):
     ## controlled platforms
     for to_remove_platform, p_list in to_remove_pax_by_upstream_station.items():
         if len(p_list) == 0:
@@ -81,9 +81,9 @@ def update_control_dict(to_remove_pax_by_upstream_station, platforms_to_keep_boa
 
         first_board_p = p_list[-1]
         seq_at_queue = first_board_p.boarding_seq_records[to_remove_platform]
-        new_num_board = seq_at_queue ## seq_at_queue start with 0
-
-        # new_num_board = max(0, old_num_board - len(p_list))
+        # Ranks start at zero. The count-only ablation subtracts the number
+        # selected without using their positions in the original queue.
+        new_num_board = max(0, old_num_board - len(p_list)) if count_only else seq_at_queue
 
         control_factor_dict[(previous_train_id, to_remove_platform)]['Control'] = new_num_board
         print(
@@ -126,16 +126,21 @@ def get_in_the_middle_platforms(platform_line_index, line_id, dir_id, seq_id_sta
 
 
 
-def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objects, control_factor_dict, platform_line_index, best_results, iteration):
+def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objects, control_factor_dict, platform_line_index, best_results, iteration, ablation=None):
     lb_log_df = pd.DataFrame(all_logs['left_behind_log'])
     max_lb_pax_times = lb_log_df['left_behind_times'].max()
 
-    if max_lb_pax_times < best_results['best_max_LB']:
-        best_results['best_max_LB'] = int(max_lb_pax_times)
-        best_results['best_iteration'] = iteration
+    # Track all missed departures at the cutoff. Only actual boardings
+    # enter the secondary criterion. A strict comparison keeps the first tie.
+    waiting_max = max((p.left_behind_times[pid] for pid, platform in all_platforms.items()
+                       for p in platform.passenger_list), default=0)
+    score = max(int(max_lb_pax_times) if len(lb_log_df) else 0, waiting_max)
+    tied = int(lb_log_df["left_behind_times"].eq(score).sum())
+    if (score, tied) < (best_results["best_max_LB"], best_results.get("tied", np.inf)):
+        best_results.update(best_max_LB=score, tied=tied, best_iteration=iteration)
 
-    if max_lb_pax_times <= 1:
-        print(f'Max LB == {max_lb_pax_times}, No Control Needed')
+    if score <= 1:
+        print(f'Max LB == {score}, No Control Needed')
         return {}, True, best_results
     # lb_threshold = 2
     max_lb_pax = lb_log_df.loc[lb_log_df['left_behind_times'] == max_lb_pax_times].copy()
@@ -171,6 +176,21 @@ def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objec
         previous_train_available_capacity_when_departure = previous_train.available_capacity_at_each_platform_departure[platform_id]
         additional_board_increase_to_utilize_avail_cap = 0
         remained_pax_dict = previous_train.remaining_passenger_at_each_platform[platform_id]
+        if ablation == "NoTrace":
+            # Preserve the upstream traversal and queue ranks but omit the
+            # test for whether a boarder was still on the train at the target.
+            from types import SimpleNamespace
+            remained_pax_dict = {}
+            for row in all_logs["left_behind_log"]:
+                if (row["boarded_train_id"] != previous_train_id or
+                        row["boarded_platform_seq"] >= all_platforms[platform_id].platform_seq):
+                    continue
+                source = row["boarding_platform"]
+                remained_pax_dict.setdefault(source, []).append(SimpleNamespace(
+                    boarding_seq_records={source: row["seq_at_queue_when_board"]},
+                    left_behind_times={source: row["left_behind_times"]},
+                ))
+        update_options = {"count_only": True} if ablation == "CountCap" else {}
         removed_pax_cnt = 0
         to_remove_pax_by_upstream_station = {}
         platforms_to_keep_board_all = []
@@ -200,7 +220,7 @@ def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objec
         if removed_pax_cnt == reserved_space:
             print('reach reserved space')
             control_factor_dict = update_control_dict(
-                to_remove_pax_by_upstream_station, platforms_to_keep_board_all, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap)
+                to_remove_pax_by_upstream_station, platforms_to_keep_board_all, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap, **update_options)
         else:
             print(f'Not enough reserved space. need {reserved_space}, reserved {removed_pax_cnt}')
             if previous_train_available_capacity_when_departure > 0:
@@ -211,7 +231,7 @@ def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objec
             #     print('No more passengers to block, exit')
             #     return {}, True, best_results
             control_factor_dict = update_control_dict(
-                to_remove_pax_by_upstream_station, platforms_to_keep_board_all, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap)
+                to_remove_pax_by_upstream_station, platforms_to_keep_board_all, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap, **update_options)
 
         # ### to as much as we can to avoid too many max LB
         # total_remove_pax = sum([len(v) for k,v in to_remove_pax_by_upstream_station.items()])

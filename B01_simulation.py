@@ -4,6 +4,35 @@ import pandas as pd
 import numpy as np
 import _constant
 import copy
+import hashlib
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+# The timing driver can share passenger objects across consecutive stops.
+COPY_PASSENGER_HISTORY = True
+
+
+def origin_order(frame):
+    """Freeze the original timestamp sort once per ordered demand input."""
+    key = frame[["passenger_id", "tap_in_timestamp"]].to_numpy(dtype="<i8")
+    digest = hashlib.sha256(key.tobytes()).hexdigest()
+    folder = Path("data/origin_order")
+    target = folder / (digest + ".npy")
+    if not target.exists():
+        folder.mkdir(exist_ok=True, parents=True)
+        order = frame.reset_index(drop=True).sort_values("tap_in_timestamp").index.to_numpy()
+        # Publish only a complete file, even if several workers initialize together.
+        with NamedTemporaryFile(dir=folder, delete=False) as f:
+            np.save(f, order, allow_pickle=False)
+        try:
+            os.link(f.name, target)
+        except FileExistsError:
+            pass
+        finally:
+            os.unlink(f.name)
+    return np.load(target, allow_pickle=False)
+
 
 class Event:
     def __init__(self, line_id, direction_id, station_id, platform_id, platform_seq_no, train_id, event_timestamp, event_type, event_id):
@@ -135,7 +164,7 @@ def offload_passengers(event, all_logs, all_trains, all_platforms):
                 remained_passengers_groupby_bd_station[p.trajectory['trajectory_platform'][-1]] = []
             remained_passengers_groupby_bd_station[p.trajectory['trajectory_platform'][-1]].append(p)
 
-    train.passenger_list = copy.deepcopy(remained_passengers)
+    train.passenger_list = copy.deepcopy(remained_passengers) if COPY_PASSENGER_HISTORY else list(remained_passengers)
     train.remaining_passenger_at_each_platform[platform.platform_id] = remained_passengers_groupby_bd_station
     return all_logs, all_trains, all_platforms
 
@@ -373,7 +402,7 @@ def initialize_platforms(event_list, all_platforms, SIMULATION_START_TIMESTAMP):
 
 def process_passenger_group_by_origin(passenger_df_path_raw):
     passenger_df_path = passenger_df_path_raw.copy()
-    passenger_df_path = passenger_df_path.sort_values("tap_in_timestamp")
+    passenger_df_path = passenger_df_path.iloc[origin_order(passenger_df_path)]
     all_passengers = (
         passenger_df_path.groupby(['origin_platform_id'])[['passenger_id', 'destination_station_id', 'tap_in_timestamp']]
         .apply(lambda x: x.to_dict(orient='list'))

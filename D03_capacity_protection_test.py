@@ -259,7 +259,7 @@ def summarize_existing(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cases", nargs="+", default=CASES)
+    parser.add_argument("--cases", nargs="+", default=[c for c in CASES if c != "network_size_4_lines"])
     parser.add_argument(
         "--variants",
         nargs="+",

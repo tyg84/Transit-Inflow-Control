@@ -548,7 +548,7 @@ def run_case(case, output_root, time_limit, budget_source="fixed time limit"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--case", nargs="+", choices=(*CASES, "legacy_constant_demand"), default=CASES
+        "--case", nargs="+", choices=(*CASES, "network_size_4_lines", "legacy_constant_demand"), default=CASES
     )
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--time-limit", type=float)

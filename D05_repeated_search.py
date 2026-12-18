@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import gc
 import os
 import time
 from pathlib import Path
@@ -10,12 +11,14 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import differential_evolution
 
+import B01_simulation as simulator
 import B03_control_strategies as control
 import B06_rule_based_using_current_max_LB as mlr
 import E01_equity_efficiency_tradeoff as equity
 from D02_network_size_existing_benchmarks import select_platform_train_id
 
-METHODS = ("Proposed", "MLR", "BO", "DE", "DE10", "DE20")
+PROPOSED = ("Proposed", "NoTrace", "CountCap")
+METHODS = (*PROPOSED, "MLR", "BO", "DE", "DE10", "DE20")
 BUDGET = 100
 
 
@@ -104,9 +107,9 @@ def search(method, seed, dim, evaluate):
                 break
 
 
-def run(method, seed, step, case, output):
+def run(method, seed, step, case, output, fast=False):
     data = equity.ReplayData(case)
-    pairs = [] if method in ("MLR", "Proposed") else control_pairs(case)
+    pairs = [] if method in ("MLR", *PROPOSED) else control_pairs(case)
     name = f"MLR{step}" if method == "MLR" else method
     folder = output / case / f"{name}-{seed}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -114,16 +117,19 @@ def run(method, seed, step, case, output):
     best = {"best_iteration": 0, "best_max_LB": np.inf}
     rows = []
     selected = None
+    selected_log = None
     start = time.perf_counter()
 
     def evaluate(x):
-        nonlocal caps, best, selected
+        nonlocal caps, best, selected, selected_log
         k = len(rows)
         if k >= BUDGET:
             raise BudgetReached
         if k == 0 and x is not None and not np.all(np.asarray(x) == 1):
             raise ValueError("The first evaluation must use unrestricted boarding.")
         factors = None if x is None else dict(zip(pairs, np.clip(x, 0.0, 1.0), strict=True))
+        if fast:
+            gc.disable()
         with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet):
             caps, _, passengers, platforms, trains, logs, index = control.simulation_with_control(
                 data.event_list,
@@ -155,15 +161,15 @@ def run(method, seed, step, case, output):
             )
             if selected is None or (w, tied, k) < selected:
                 selected = (w, tied, k)
-                pd.DataFrame(logs["train_load_log"]).to_csv(
-                    folder / "selected_train_log.csv", index=False
-                )
+                selected_log = logs["train_load_log"]
+            if fast and method == "BO":
+                gc.enable()
             if x is None and k + 1 < BUDGET:
                 if w <= 1:
                     return None
-                if method == "Proposed":
+                if method in PROPOSED:
                     caps, stop, best = control.update_control_strategy(
-                        logs, trains, platforms, passengers, caps, index, best, k
+                        logs, trains, platforms, passengers, caps, index, best, k, ablation=method
                     )
                     if stop:
                         return None
@@ -173,12 +179,26 @@ def run(method, seed, step, case, output):
                     )
             return int(w)
 
-    search(method, seed, len(pairs), evaluate)
+    original_copy = simulator.COPY_PASSENGER_HISTORY
+    was_enabled = gc.isenabled()
+    try:
+        simulator.COPY_PASSENGER_HISTORY = not fast
+        search(method, seed, len(pairs), evaluate)
+    finally:
+        simulator.COPY_PASSENGER_HISTORY = original_copy
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()
     if pairs and len(rows) != BUDGET:
         raise RuntimeError(f"Expected {BUDGET} evaluations, got {len(rows)}")
     elapsed = time.perf_counter() - start
+    selected_path = folder / "selected_train_log.csv"
+    pd.DataFrame(selected_log).to_csv(selected_path, index=False)
     pd.DataFrame(rows).to_csv(folder / "history.csv", index=False)
     summary = dict(
+        fast=fast,
+        first_best=next(r["iteration"] for r in rows if r["W_Max"] == selected[0]),
         method=name,
         seed=seed,
         evaluations=len(rows),
@@ -197,7 +217,9 @@ if __name__ == "__main__":
     parser.add_argument("--case", default="reference")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
     parser.add_argument("--step", type=int, choices=(2, 5, 10), default=5)
+    parser.add_argument("--fast", action="store_true",
+                        help="Pass passenger records by reference and pause cyclic GC during simulation.")
     parser.add_argument("--output", type=Path, default=Path("output/repeated_search"))
     args = parser.parse_args()
     for seed in args.seeds:
-        run(args.method, seed, args.step, args.case, args.output)
+        run(args.method, seed, args.step, args.case, args.output, args.fast)

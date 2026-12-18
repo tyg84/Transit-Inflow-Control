@@ -12,6 +12,7 @@ This revision contains source code and setup instructions. Keep input files in
 
 Run the commands below from the repository root in Bash. Use Python 3.12.
 The repeated-search driver uses the SciPy version pinned in `requirements.txt`.
+For the paper's simulation environment use NumPy 2.5.1 and pandas 3.0.5.
 
 ```bash
 python3.12 -m venv .venv
@@ -53,6 +54,17 @@ python A05_generate_train_capacity.py
 python A06_prepare_benchmark_cases.py --networks --sensitivity
 ```
 
+The four-line network at 100% demand is the reference case. The two smaller
+networks and the 90% and 110% demand cases give five distinct comparisons.
+The additional 85% and 125% IP runs use the same time-varying profile generator.
+
+On first use, the simulator saves the timestamp-sort permutation in
+`data/origin_order/`, keyed by the passenger IDs and tap-in times in input order.
+All methods read the same permutation for simultaneous origin arrivals.
+Use one data directory across runs. For distributed runs, prepare the ordering
+once and copy it with the input directory to all workers. The tie order produced
+by a fresh timestamp sort can vary across NumPy versions and CPU architectures.
+
 ## Reference experiment
 
 Run the proposed controller first. BO and DE use the unrestricted run to
@@ -85,9 +97,15 @@ its boarding caps and records the incumbent, bound and solver gap.
 Both scripts construct the unrestricted baseline from the generated inputs.
 
 ```bash
-python F01_fixed_timetable_benchmarks.py --case reference --methods SMP MPC Online
+python F01_fixed_timetable_benchmarks.py --case reference --methods SMP SMP-queue MPC Online
 python F02_passenger_minmax_ip.py --case reference --time-limit 60
 ```
+
+For Appendix A.1, requesting both SMP variants in one call solves one LP.
+`SMP` rounds the planned boarding count. `SMP-queue` subtracts the rounded
+planned residual queue from the observed queue and floors the cap at zero.
+The second replay reuses the plan. Its additional solve time is zero.
+Compare the two rows in `output/fixed_timetable_benchmarks/reference/summary.csv`.
 
 The 60-second run is a quick solver check. For the time-matched experiment,
 run D03 first, as shown below. F02 reads the elapsed times from
@@ -105,11 +123,11 @@ do
 done
 
 python D03_capacity_protection_test.py
-for case in reference network_size_{2,3,4}_lines reference_{90,110}_percent_demand
+for case in reference network_size_{2,3}_lines reference_{90,110}_percent_demand
 do
   python D04_one_step_audit.py "$case"
 done
-python F01_fixed_timetable_benchmarks.py
+python F01_fixed_timetable_benchmarks.py --case reference network_size_{2,3}_lines reference_{90,110}_percent_demand --methods SMP SMP-queue MPC Online
 python F02_passenger_minmax_ip.py --match-proposed-budget
 ```
 
@@ -119,30 +137,47 @@ including targets still waiting at the cutoff. It checks local optimality in
 this neighborhood after the search. F02 uses the reference time budget for the
 additional 85% and 125% demand cases.
 
-**Additional IP stress test.** The archived input historically labeled 125%
-has a constant demand profile across time intervals. A06 generates
-`reference_125_percent_demand` by scaling the time-varying reference profile.
-To replay the archived case separately, supply its original passenger input.
+To use the paper's optimizer limit for the additional 125% run directly, use
+the following command after A06. This is the scaled, time-varying demand case.
 
 ```bash
-python A06_prepare_benchmark_cases.py --legacy-demand /path/to/individual_demands.csv
-python F02_passenger_minmax_ip.py --case legacy_constant_demand --match-proposed-budget
+python F02_passenger_minmax_ip.py --case reference_125_percent_demand --time-limit 859.0 --output output/ip125
 ```
 
-## Repeated searches and sensitivity checks
+## Upstream ablations (Appendix H)
+
+```bash
+python D06_ablation.py
+```
+
+D06 runs the proposed method and two single-rule changes on all five inputs.
+`NoTrace` also considers upstream passengers who alight at or before the target.
+`CountCap` keeps tracing but subtracts the selected count from prior boardings
+instead of using the earliest selected queue position. Each search starts from
+unrestricted boarding. The reporting rule minimizes the maximum including
+queues at the cutoff, then the number of completed boarding records at that
+maximum, then the iteration index. D06 replays each selected control with
+full passenger histories and checks the maximum, count and throughput.
+It writes `output/ablation/ablation.csv`. Use `--case reference` for one input
+or `--replay-only` to check existing D05 runs in the specified `--output` directory.
+
+## Search timing and repeated runs (Appendices D and E)
 
 D05 saves a history, the selected train log and a summary per run under
 `output/repeated_search/<case>/`. BO and DE need the baseline log from B03 or D03.
 For a short first check, use a single seed. The full set of runs can take many hours.
 
 ```bash
+export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 BLIS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python D05_repeated_search.py Proposed --fast
+python D05_repeated_search.py MLR --step 5 --fast
 for method in BO DE DE10 DE20
 do
-  python D05_repeated_search.py "$method" --seeds {0..29}
+  python D05_repeated_search.py "$method" --fast --seeds {0..29}
 done
-for step in 2 5 10
+for step in 2 10
 do
-  python D05_repeated_search.py MLR --step "$step"
+  python D05_repeated_search.py MLR --step "$step" --fast
 done
 for case in reference_{90,110}_percent_demand
 do
@@ -152,6 +187,14 @@ do
 done
 python C02_summarize_max_LB_different_scenario.py
 ```
+
+For Appendix D, `--fast` passes onboard passenger records between stops by
+reference and pauses cyclic garbage collection during simulation. Each new
+evaluation starts with fresh queues and passengers. The `runtime_seconds` field
+in each `summary.csv` covers optimization and simulation, excluding input loading,
+selected-log export and subsequent replay. Omitting the flag uses full passenger
+copies. F01 and F02 report solver time and combined solver and simulation time
+separately. Elapsed time depends on hardware and concurrent workloads.
 
 DE uses a population multiplier of 10. DE10 and DE20 use fixed populations
 of 10 and 20 members so that evolutionary updates fit within the same budget.

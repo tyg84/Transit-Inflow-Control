@@ -46,11 +46,11 @@ LOOKAHEAD = 30 * 60
 RATE_LOOKBACK = 15 * 60
 FILL_TARGET = 0.90
 METHODS = ("SMP", "MPC", "Online")
+QUEUE_SMP = "SMP-queue"
 CASES = (
     "reference",
     "network_size_2_lines",
     "network_size_3_lines",
-    "network_size_4_lines",
     "reference_85_percent_demand",
     "reference_90_percent_demand",
     "reference_110_percent_demand",
@@ -487,7 +487,7 @@ class OnlinePolicy:
             self.debt[platform, alight] += FILL_TARGET * demand - newly_served[alight]
 
 
-def simulate(network, method, fixed_flows, offline_caps=None, smp_baseline=None):
+def simulate(network, method, fixed_flows, offline_caps=None, smp_baseline=None, smp_plan=None):
     replay = network.replay
     logs = empty_logs()
     platforms, _ = initialize_platforms(replay.event_list, {}, START)
@@ -497,10 +497,11 @@ def simulate(network, method, fixed_flows, offline_caps=None, smp_baseline=None)
     index = 0
     next_update = START
     online = OnlinePolicy(network) if method == "Online" else None
-    if method == "SMP":
-        planned_board, planned_hold, details = plan(
-            network, fixed_flows, 0, len(network.departures), method, smp_baseline=smp_baseline
-        )
+    if method in ("SMP", QUEUE_SMP):
+        if smp_plan is None:
+            smp_plan = plan(network, fixed_flows, 0, len(network.departures), "SMP",
+                            smp_baseline=smp_baseline)
+        planned_board, planned_hold, details = smp_plan
         diagnostics.append(details)
         plan_start = 0
 
@@ -548,6 +549,8 @@ def simulate(network, method, fixed_flows, offline_caps=None, smp_baseline=None)
                 # The planned releases in Gong's model are the intended
                 # boardings for the arriving train at each station.
                 cap = max(0, int(np.rint(expected)))
+            elif method == QUEUE_SMP:
+                cap = max(0, before - int(np.rint(hold)))
             else:
                 # MPC applies its modeled holdback to the actual queue.
                 hold_count = int(np.rint(hold))
@@ -624,27 +627,32 @@ def run_case(case, methods, output_root):
         f"{case}: {len(network.replay.demand)} passengers, {len(network.departures)} departures",
         flush=True,
     )
-    offline_flows = network.flows(network.offline_profiles) if "SMP" in methods else None
+    offline_flows = network.flows(network.offline_profiles) if {"SMP", QUEUE_SMP}.intersection(methods) else None
     prior_flows = network.flows(network.prior_profiles) if "MPC" in methods else None
     baseline = simulate(network, "Uncontrolled", None, offline_caps={})
     summary_path = output / "summary.csv"
     summaries = {"Uncontrolled": summarize_result(case, "Uncontrolled", 0, baseline, baseline, 0.0)}
 
-    smp_baseline = smp_baseline_indicators(network, baseline) if "SMP" in methods else None
+    smp_baseline = smp_baseline_indicators(network, baseline) if {"SMP", QUEUE_SMP}.intersection(methods) else None
+    smp_plan = None
     for method in methods:
         print(f"{case}: running {method}", flush=True)
         t0 = perf_counter()
         flows = prior_flows if method == "MPC" else offline_flows
-        result = simulate(
-            network, method, flows, smp_baseline=smp_baseline if method == "SMP" else None
-        )
+        reuse = method in ("SMP", QUEUE_SMP) and smp_plan is not None
+        if method in ("SMP", QUEUE_SMP) and smp_plan is None:
+            smp_plan = plan(network, flows, 0, len(network.departures), "SMP",
+                            smp_baseline=smp_baseline)
+        result = simulate(network, method, flows, smp_plan=smp_plan)
         elapsed = perf_counter() - t0
+        if reuse:
+            result["diagnostics"] = [{"reused_plan": True, "solve_seconds": 0.0}]
         summaries[method] = summarize_result(case, method, 0, result, baseline, elapsed)
         pd.DataFrame(result["actions"]).to_csv(output / f"{method}_departures.csv", index=False)
         (output / f"{method}_solver.json").write_text(
             json.dumps(result["diagnostics"], indent=2) + "\n"
         )
-        order = ("Uncontrolled", *METHODS)
+        order = ("Uncontrolled", *METHODS, QUEUE_SMP)
         pd.DataFrame(summaries[name] for name in order if name in summaries).to_csv(
             summary_path, index=False
         )
@@ -672,8 +680,8 @@ def summarize_result(case, method, iteration, result, baseline, elapsed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", nargs="+", choices=CASES, default=CASES)
-    parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
+    parser.add_argument("--case", nargs="+", choices=(*CASES, "network_size_4_lines"), default=CASES)
+    parser.add_argument("--methods", nargs="+", choices=(*METHODS, QUEUE_SMP), default=METHODS)
     parser.add_argument("--output", type=Path, default=Path("output/fixed_timetable_benchmarks"))
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
@@ -688,8 +696,7 @@ def main():
         for case in args.case:
             run_case(case, args.methods, args.output)
     combined = pd.concat([pd.read_csv(args.output / case / "summary.csv") for case in args.case])
-    if set(args.case) == set(CASES):
-        combined.to_csv(args.output / "summary.csv", index=False)
+    combined.to_csv(args.output / "summary.csv", index=False)
 
 
 if __name__ == "__main__":
