@@ -216,11 +216,13 @@ def main_calculation(case_name, Max_iteration):
             space,
             n_calls=n_calls,
             random_state=42,
+            x0=[1.0] * dim,
+            n_initial_points=10,
         )
 
         return result.x, result.fun
 
-    bayesian_optimization(dim=len(control_vector_ini), n_calls=120)
+    bayesian_optimization(dim=len(control_vector_ini), n_calls=Max_iteration)
 
 
 

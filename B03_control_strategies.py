@@ -72,7 +72,7 @@ def save_all_logs_with_iteration(all_logs, iteration, case_name):
     left_behind_log_df = pd.DataFrame(all_logs['left_behind_log'])
     left_behind_log_df.to_csv(f'output/{case_name}/left_behind_log_iteration_{iteration}.csv', index=False)
 
-def update_control_dict(to_remove_pax_by_upstream_station, platforms_to_keep_board_numbers, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap):
+def update_control_dict(to_remove_pax_by_upstream_station, platforms_to_keep_board_numbers, previous_train_id, control_factor_dict, platform_id, removed_pax_cnt, all_platforms, additional_board_increase_to_utilize_avail_cap, protect_capacity=True):
     ## controlled platforms
     for to_remove_platform, p_list in to_remove_pax_by_upstream_station.items():
         if len(p_list) == 0:
@@ -100,6 +100,20 @@ def update_control_dict(to_remove_pax_by_upstream_station, platforms_to_keep_boa
     if control_factor_dict[(previous_train_id, platform_id)]['Control'] is not None:
         control_factor_dict[(previous_train_id, platform_id)]['Control'] += removed_pax_cnt + additional_board_increase_to_utilize_avail_cap
 
+
+    if protect_capacity:
+        removed_platforms = [p for p, passengers in to_remove_pax_by_upstream_station.items() if passengers]
+        if removed_platforms:
+            first_seq = min(all_platforms[p].platform_seq for p in removed_platforms)
+            target_seq = all_platforms[platform_id].platform_seq
+            # Include zero-board intermediate events so released space cannot refill there.
+            for (train_id, plat_id), values in control_factor_dict.items():
+                if train_id != previous_train_id or not first_seq < all_platforms[plat_id].platform_seq < target_seq:
+                    continue
+                old_count = int(values['Onboard'])
+                cap = values['Control']
+                if cap is None or cap > old_count:
+                    values['Control'] = old_count
 
     return control_factor_dict
 

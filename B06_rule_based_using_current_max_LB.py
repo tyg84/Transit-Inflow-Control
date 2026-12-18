@@ -3,7 +3,6 @@ import numpy as np
 import time
 import os
 
-from A05_generate_train_capacity import train_capacity_df
 from B01_simulation import (process_passenger_group_by_origin,
                             assign_passenger_path, generate_event_list, initialize_platforms, initialize_trains, offload_passengers,
                             add_new_passengers_to_platform, onboard_passengers
@@ -75,7 +74,7 @@ def save_all_logs_with_iteration(all_logs, iteration, case_name):
 
 
 
-def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objects, control_factor_dict):
+def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objects, control_factor_dict, marginal_reduction=0.05):
     lb_log_df = pd.DataFrame(all_logs['left_behind_log'])
     max_lb_pax_times = lb_log_df['left_behind_times'].max()
     if max_lb_pax_times <= 1:
@@ -113,7 +112,6 @@ def update_control_strategy(all_logs, all_trains, all_platforms, passenger_objec
 
         previous_train = all_trains[previous_train_id]
 
-        marginal_reduction = 0.05
 
         passed_platform = list(previous_train.remaining_passenger_at_each_platform.keys())
         passed_platform_id_and_seq = [(plat_id, all_platforms[plat_id].platform_seq) for plat_id in passed_platform if all_platforms[plat_id].platform_seq < all_platforms[platform_id].platform_seq]

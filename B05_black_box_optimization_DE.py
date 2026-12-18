@@ -185,7 +185,7 @@ def main_calculation(case_name, Max_iteration):
             self.iteration += 1
             print(f'****current Max LB****: {max_lb_pax_times}')
             print(f'****current obj****: {new_obj}')
-            if self.iteration > Max_iteration:
+            if self.iteration >= Max_iteration:
                 self.shut_down_process()
             return new_obj  #
 

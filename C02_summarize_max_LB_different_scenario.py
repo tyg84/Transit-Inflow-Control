@@ -37,10 +37,6 @@ def collect_convergence(case_name, max_iter=MAX_ITER):
         if os.path.exists(file_name):
             lb_log = pd.read_csv(file_name, low_memory=False)
             max_lb = np.max(lb_log['left_behind_times'])
-            if case_name == 'BYO' and iter == 0:
-                lb_log = pd.read_csv(f'output/reference/left_behind_log_iteration_0.csv', low_memory=False)
-                max_lb = np.max(lb_log['left_behind_times']) ### BYO miss first, use reference
-
             current_best = min(current_best, max_lb)
             best_list.append(current_best)
         else:
@@ -62,7 +58,7 @@ def summarize_all_scenarios():
 
     methods = {
         "Proposed": "reference",
-        "MLR": "rule_based",
+        "MLR": "equity_efficiency_MLR",
         "DE": "DE",
         "BYO": "BYO"
     }
@@ -71,7 +67,7 @@ def summarize_all_scenarios():
 
     for scenario in scenarios:
 
-        if scenario == "":
+        if scenario == "100_percent_demand":
             scenario_name = "reference"
         else:
             scenario_name = f"reference_{scenario}"
@@ -92,8 +88,18 @@ def summarize_all_scenarios():
                 case_name = f"{method_folder}"
             else:
                 case_name = f"{method_folder}_{scenario}"
+                if method_name == "MLR":
+                    case_name = f"rule_based_{scenario}"
 
             final_best = collect_convergence(case_name)
+            if pd.isna(final_best):
+                if method_name == "Proposed":
+                    path = f"output/capacity_protection_test/{scenario_name}/protected/history.csv"
+                else:
+                    search = {"MLR":"MLR5-0", "BYO":"BO-42", "DE":"DE-0"}[method_name]
+                    path = f"output/repeated_search/{scenario_name}/{search}/history.csv"
+                if os.path.exists(path):
+                    final_best = pd.read_csv(path).W_Max.min()
 
             row[method_name] = final_best
 

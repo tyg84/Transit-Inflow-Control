@@ -317,7 +317,7 @@ def replay_and_measure(replay_data, train_log_path, mode, baseline_counts):
         board_controls, factor_controls, baseline_counts, method_counts
     )
     affected = affected_passengers(passenger_states, restricted)
-    w_max = objective_value(logs)
+    w_max = int(waiting.max_left_behind.max())
     return {
         "waiting": waiting,
         "W_Max": w_max,
@@ -372,13 +372,36 @@ def plot_tradeoff(history, first_best_iteration, selected_iteration, output_dir)
     baseline = history.loc[history["iteration"].eq(0)].iloc[0]
 
     fig, ax = plt.subplots(figsize=(7.2, 4.8), constrained_layout=True)
+    best_so_far = history.loc[y.lt(y.cummin().shift(fill_value=np.inf))]
+    ax.plot(
+        best_so_far["total_wait_passenger_hours"],
+        best_so_far["W_Max"],
+        color="#176859",
+        linewidth=2.0,
+        marker="o",
+        markersize=5.5,
+        markerfacecolor="white",
+        markeredgewidth=1.4,
+        label="Best-so-far path",
+        zorder=3,
+    )
+    if first_best_iteration != selected_iteration:
+        ax.plot(
+            [first_best["total_wait_passenger_hours"], selected["total_wait_passenger_hours"]],
+            [first_best["W_Max"], selected["W_Max"]],
+            color="#176859",
+            linestyle="--",
+            linewidth=1.7,
+            zorder=3,
+        )
     ax.scatter(
         x,
         y,
-        color="#1f77b4",
+        color="#4e82a8",
+        alpha=0.54,
         edgecolor="white",
         linewidth=0.45,
-        s=34,
+        s=26,
         label="Proposed iterations",
         zorder=2,
     )
@@ -414,25 +437,22 @@ def plot_tradeoff(history, first_best_iteration, selected_iteration, output_dir)
         zorder=5,
     )
 
-    record = np.inf
-    for row in history.itertuples(index=False):
-        if row.W_Max < record:
-            record = row.W_Max
-            ax.annotate(
-                f"Iter. {int(row.iteration)}",
-                (row.total_wait_passenger_hours, row.W_Max),
-                xytext=(5, 7),
-                textcoords="offset points",
-                fontsize=9.5,
-                color="black" if row.iteration == 0 else "#1f4e79",
-            )
+    for row in best_so_far.itertuples(index=False):
+        ax.annotate(
+            f"Iter. {int(row.iteration)}",
+            (row.total_wait_passenger_hours, row.W_Max),
+            xytext=(8, 4),
+            textcoords="offset points",
+            fontsize=9.5,
+            color="#243441",
+        )
 
     ax.set_xlabel("Total passenger waiting time (passenger-hours)")
-    ax.set_ylabel(r"Maximum left-behind time, $W_{\mathrm{Max}}$")
+    ax.set_ylabel(r"Maximum left-behind count, $W_{\mathrm{Max}}$")
     ax.set_yticks(np.arange(int(y.min()), int(y.max()) + 1))
-    ax.grid(axis="y", color="#d9d9d9", linewidth=0.7, alpha=0.75)
+    ax.grid(axis="y", color="#dce3e7", linewidth=0.7)
     ax.ticklabel_format(axis="x", style="plain", useOffset=False)
-    ax.legend(loc="upper right")
+    ax.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="none", framealpha=1)
 
     output_base = output_dir / "equity_efficiency_tradeoff"
     fig.savefig(output_base.with_suffix(".pdf"), bbox_inches="tight", facecolor="white")

@@ -25,10 +25,8 @@ class EvaluationLimitReached(Exception):
     pass
 
 
-def select_platform_train_id(data_case_name, events):
-    lb_log_original = pd.read_csv(
-        f"output/{data_case_name}/left_behind_log_iteration_0.csv"
-    )
+def select_platform_train_id(data_case_name, events, baseline=None):
+    lb_log_original = pd.read_csv(baseline or f"output/{data_case_name}/left_behind_log_iteration_0.csv")
     all_lb_pax = lb_log_original.loc[
         lb_log_original["left_behind_times"] > 0
     ].copy()
@@ -246,7 +244,7 @@ def run_byo_control(data_case_name, output_case_name, max_iter=MAX_ITER):
         return value
 
     start_time = time.time()
-    gp_minimize(objective, space, n_calls=max_iter, random_state=42)
+    gp_minimize(objective, space, n_calls=max_iter, random_state=42, x0=[1.0] * dim)
     return time.time() - start_time
 
 

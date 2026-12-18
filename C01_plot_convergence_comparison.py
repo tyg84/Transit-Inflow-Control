@@ -20,10 +20,6 @@ def collect_convergence(case_name, max_iter=MAX_ITER):
         if os.path.exists(file_name):
             lb_log = pd.read_csv(file_name, low_memory=False)
             max_lb = np.max(lb_log['left_behind_times'])
-            if case_name == 'BYO' and iter == 0:
-                lb_log = pd.read_csv(f'output/reference/left_behind_log_iteration_0.csv', low_memory=False)
-                max_lb = np.max(lb_log['left_behind_times']) ### BYO miss first, use reference
-
             current_best = min(current_best, max_lb)
             best_list.append(current_best)
         else:
@@ -116,6 +112,7 @@ def plot_all_convergence(save_fig=True,
     plt.tight_layout()
 
     if save_fig:
+        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
         plt.savefig(save_path, format="pdf", dpi=300, bbox_inches="tight")
         print(f"Figure saved to {save_path}")
     else:
